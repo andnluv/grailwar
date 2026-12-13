@@ -9,13 +9,15 @@ import { KEYWORDS, prepare, start, servantPool } from './summon.js';
 import { processInput, undoTurn, upgrade } from './loop.js';
 import { buildPanel, GW_OPEN, PANEL_RE } from './panel.js';
 
+import { bindEmblems, loadPanelStyle } from './display.js';
+
 const MODULE = 'grailwar';
 const API = 'https://api.atlasacademy.io';
 const LS_PACK = 'grailwar_pool_pack_v1';
 const PROMPT_KEY = 'grailwar_roster';
 const RESULT_KEY = 'grailwar_result';
 
-const DEFAULTS = { useAI:true, method:'none', summonClass:'saber', catalyst:'', target: 120, scope: 'core', size: 7, mode: 'random', preset: 'fuyuki5', extraClasses: false, masterPolicy: 'canon-first', playerRole: 'none', persona: null, classTendency: true };
+const DEFAULTS = { panelTheme:'line', useAI:true, method:'none', summonClass:'saber', catalyst:'', target: 120, scope: 'core', size: 7, mode: 'random', preset: 'fuyuki5', extraClasses: false, masterPolicy: 'canon-first', playerRole: 'none', persona: null, classTendency: true };
 
 const ctx = () => SillyTavern.getContext();
 const settings = () => {
@@ -82,6 +84,10 @@ async function ensureDetail(roster, source) {
 
 // ---------- 상태 (채팅 메타데이터) ----------
 function getState() { return ctx().chatMetadata?.[MODULE] ?? null; }
+function attachEmblems(st) {
+    const key = 'profile:' + (ctx().userAvatar || st.persona?.name || ctx().name1 || 'default');
+    if (bindEmblems(st, settings(), key)) save();
+}
 async function setState(st) {
     ctx().chatMetadata[MODULE] = st;
     await ctx().saveMetadata();
@@ -91,6 +97,7 @@ async function setState(st) {
 function syncPrompt() {
     const c = ctx();
     const active = isActiveCard();
+    if (active) loadPanelStyle(settings().panelTheme);
     if (active && (pack || getState()?.entries)) upgrade(getState(), byNo());
     const text = active ? buildPrompt(getState(), byNo()) : '';
     // position 1 = IN_CHAT, depth 2
@@ -153,7 +160,7 @@ function togglePickRows() {
     $('#gw_catalyst').toggle(settings().method === 'catalyst');
     $('#gw_summon_cls').toggle(settings().method === 'class');
     $('#gw_picks').toggle(settings().mode === 'select');
-    $('#gw_preset_row').toggle(settings().mode === 'fixed');
+    $('#gw_manual_row').toggle(settings().mode !== 'fixed');
 }
 
 const sameChat = (c, state) => {
@@ -170,9 +177,10 @@ async function onGenerate() {
     if (!c.chat.length || c.chat.at(-1)?.is_user) return toastr.warning('첫 인사가 표시된 채팅에서 시작하세요.');
     if (previous && !confirm('현재 채팅의 전쟁을 새로 시작할까요?')) return;
     const o = structuredClone(settings());
+    delete o.sealChoices;
     o.size = Math.min(14, Math.max(7, Math.trunc(o.size) || 7));
     if (!['master','servant','supervisor'].includes(o.playerRole)) return toastr.warning('내 역할을 선택하세요.');
-    o.picks = Object.fromEntries(REGULAR.map(k => [k, $('#gw_pick_' + k).val()]).filter(([,v]) => v));
+    o.picks = o.mode === 'select' ? Object.fromEntries(REGULAR.map(k => [k, $('#gw_pick_' + k).val()]).filter(([,v]) => v)) : {};
     if (o.playerRole !== 'supervisor' && o.persona?.type !== o.playerRole) toastr.info('일치하는 페르소나가 없어 기본값으로 시작합니다.');
     busy.add(c.chat);
     try {
@@ -181,7 +189,10 @@ async function onGenerate() {
             await start(o, source.servants, '', null, list => ensureDetail(list, source)) :
             { st:prepare(o, source.servants) };
         if (!sameChat(c, previous)) return;
-        if (st.war) st.war.poolHash = source.meta.hash;
+        if (st.war) {
+            st.war.poolHash = source.meta.hash;
+            attachEmblems(st);
+        }
         await setState(st);
         if (!sameChat(c, st)) return;
         renderRoster();
@@ -229,11 +240,16 @@ async function onMessageSent(id) {
             result.warnings.forEach(w => toastr.warning(w));
         } else {
             st = structuredClone(current);
+            attachEmblems(st);
             const r = await processInput(st, text, byNo(), generate);
             if (!r.handled) return;
             if (r.error) toastr.warning(r.error);
         }
         if (!sameChat(c, current) || c.chat[id] !== m || m.mes !== text) return;
+        if (current.setup) {
+            attachEmblems(st);
+            st.lastPanel = buildPanel(st, new Map(st.entries.map(s => [s.no,s])));
+        }
         st.sentId = Number(id);
         st.sentText = text;
         await setState(st);
@@ -390,12 +406,15 @@ function bindPersona() {
 }
 
 function mountUi() {
-    const presetOpts = Object.entries(PRESETS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('');
+    const presetOpts = ['fuyuki4','fuyuki5'].map(k => `<option value="${k}">${esc(PRESETS[k].label)}</option>`).join('');
     const picks = REGULAR.map(c => `<div class="gw-row"><label style="width:64px">${className(c)}</label><select id="gw_pick_${c}" class="text_pole"></select></div>`).join('');
     const html = `
 <div class="inline-drawer">
   <div class="inline-drawer-toggle inline-drawer-header"><b>성배전쟁 시뮬 — 서번트 풀</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
   <div class="inline-drawer-content"><div class="gw-box">
+    <div class="gw-row"><label for="gw_theme">상태창</label><select id="gw_theme" class="text_pole">
+      <option value="light">밝은 칼데아</option><option value="dark">어두운 칼데아</option><option value="line">직사</option>
+    </select></div>
     <div id="gw_status" class="gw-status"></div>
     <div class="gw-row">
       <input id="gw_btn_update" class="menu_button" type="button" value="FGO 최신 풀 받기">
@@ -403,11 +422,11 @@ function mountUi() {
     </div>
     <div class="gw-row"><label>기본 풀 크기</label><input id="gw_target" type="number" class="text_pole" min="35" max="300" style="width:80px"> <small>(변경 후 갱신 필요)</small></div>
     <hr>
-    <div class="gw-row"><label>모드</label>
-      <select id="gw_mode" class="text_pole"><option value="random">랜덤</option><option value="fixed">고정 구성</option><option value="select">직접 선택</option></select>
+    <div class="gw-row"><label for="gw_mode">진영 구성</label>
+      <select id="gw_mode" class="text_pole">${presetOpts}<option value="random">랜덤</option></select>
       <label>인원</label><input id="gw_size" type="number" class="text_pole" min="7" max="14" style="width:60px">
     </div>
-    <div class="gw-row" id="gw_preset_row"><label>프리셋</label><select id="gw_preset" class="text_pole">${presetOpts}</select></div>
+    <label id="gw_manual_row"><input id="gw_manual" type="checkbox"> 일부 클래스 직접 선택 (나머지는 랜덤)</label>
     <div class="gw-row"><label>풀 범위</label><select id="gw_scope" class="text_pole"><option value="core">기본 풀</option><option value="all">전체</option></select>
       <label><input id="gw_extra" type="checkbox"> 8기 이상일 때 엑스트라 클래스 포함</label></div>
     <div class="gw-row"><label>마스터</label><select id="gw_mpolicy" class="text_pole"><option value="canon-first">원작 우선 → NPC 생성</option><option value="npc-only">전원 NPC 생성</option></select>
@@ -430,14 +449,34 @@ function mountUi() {
     $('#extensions_settings2').append(html);
 
     const s = settings();
+    const setTheme = value => {
+        s.panelTheme = ['dark','light'].includes(value) ? value : 'line';
+        if (globalThis.document) document.documentElement.dataset.gwTheme = s.panelTheme;
+        if (isActiveCard()) loadPanelStyle(s.panelTheme);
+    };
+    setTheme(s.panelTheme);
+    $('#gw_theme').val(s.panelTheme).on('change', function () { setTheme(this.value); save(); });
     $('#gw_ai').prop('checked', s.useAI).on('change', function () { s.useAI = this.checked; save(); });
     for (const [id,key] of [['gw_method','method'],['gw_summon_cls','summonClass'],['gw_catalyst','catalyst']]) {
         $('#' + id).val(s[key]).on('change', function () { s[key] = this.value; save(); togglePickRows(); });
     }
     $('#gw_target').val(s.target).on('change', function () { s.target = Math.max(35, Number(this.value) || 120); save(); });
-    $('#gw_mode').val(s.mode).on('change', function () { s.mode = this.value; save(); togglePickRows(); });
+    // 저장된 고정 구성과 직접 선택 설정을 기존 형식 그대로 읽고 쓴다.
+    $('#gw_mode').val(s.mode === 'fixed' ? s.preset : 'random').on('change', function () {
+        const fixed = Object.hasOwn(PRESETS, this.value);
+        s.mode = fixed ? 'fixed' : 'random';
+        if (fixed) s.preset = this.value;
+        $('#gw_manual').prop('checked', false);
+        save();
+        togglePickRows();
+    });
+    $('#gw_manual').prop('checked', s.mode === 'select').on('change', function () {
+        if (s.mode === 'fixed') return;
+        s.mode = this.checked ? 'select' : 'random';
+        save();
+        togglePickRows();
+    });
     $('#gw_size').val(s.size).on('change', function () { s.size = Math.min(14, Math.max(7, Math.trunc(Number(this.value)) || 7)); save(); });
-    $('#gw_preset').val(s.preset).on('change', function () { s.preset = this.value; save(); });
     $('#gw_scope').val(s.scope).on('change', function () { s.scope = this.value; save(); renderSelects(); });
     $('#gw_mpolicy').val(s.masterPolicy).on('change', function () { s.masterPolicy = this.value; save(); });
     $('#gw_prole').val(s.playerRole).on('change', function () { s.playerRole = this.value; save(); togglePickRows(); });
