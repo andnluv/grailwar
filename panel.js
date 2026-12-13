@@ -128,7 +128,7 @@ export function buildPanel(st, byNo, res = null, accent = '') {
         const tags = [`정보 ${c.trueNameLevel}/3`];
         if (c.weaknessKnown) tags.push('약점');
         if (c.masterKnown) tags.push('마스터');
-        return `<div class="gw-r">${esc(L(c.id))} · ${c.alive ? '생존' : '<s>탈락</s>'} <small>${tags.join(' · ')}</small></div>`;
+        return `<div class="gw-r"><span>${esc(L(c.id))}</span><span>${c.alive ? '생존' : '<s>탈락</s>'}</span> <small>${tags.join(' · ')}</small></div>`;
     });
     const factions = `<details><summary>${P ? '다른 진영' : '참전 진영'} · ${others.length}조</summary>${list.join('')}</details>`;
     let menu = '';
@@ -139,7 +139,7 @@ export function buildPanel(st, byNo, res = null, accent = '') {
         const actions = st.pending.menu.map(m => {
             const [,body,note,example] = m.desc.match(/^(.*?)(?: \(([^()]*)\)| — (예\).*))?$/s);
             const detail = (note || example || '').replace(/^(남은 영주 \d+)$/, '$1획');
-            return `<div class="gw-choice${m.disabled ? ' gw-dis' : ''}"><span class="gw-number">${m.id}</span><div><span>${esc(body)}</span>${detail ? '<small>' + esc(detail) + '</small>' : ''}</div></div>`;
+            return `<div class="gw-choice${m.disabled ? ' gw-dis' : ''}"><span class="gw-number${m.id >= 10 ? ' gw-double' : ''}">${m.id}</span><div><span>${esc(body)}</span>${detail ? '<small>' + esc(detail) + '</small>' : ''}</div></div>`;
         }).join('');
         const free = st.pending.menu.find(m => m.type === 'free');
         menu = enc + '<div class="gw-menu">' + actions + '</div>' +
