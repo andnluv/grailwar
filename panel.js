@@ -1,5 +1,5 @@
 // 성배전쟁 시뮬 — 패널·결과 프롬프트 생성 (순수 함수, DOM 비의존)
-import { PHASES, TIER_KO, woundName, zoneName, actionName, campById, playerCamp, alive } from './engine.js';
+import { PHASES, TIER_KO, woundName, zoneName, actionName, campById, playerCamp } from './engine.js';
 import { className, dname as dnameFull } from './roster.js';
 // 플레이어용 표기는 한글명만 (영문 병기는 GM 진상 프롬프트에서만 사용)
 const dname = sv => (sv?.ko ? `${sv.ko}${sv.koEst ? '*' : ''}` : dnameFull(sv));
@@ -10,8 +10,6 @@ export const PANEL_RE = /<!--GW-->[\s\S]*?<!--\/GW-->/g; // 프롬프트 제거�
 
 const esc = s => String(s).replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
 const MODE_KO = { melee: '근접 교전', magic: '마술 공격', np: '보구 해방' };
-const bar = (v, max = 100, n = 10) => { const k = Math.round(Math.max(0, Math.min(1, v / max)) * n); return '▮'.repeat(k) + '▯'.repeat(n - k); };
-
 /** 플레이어가 아는 수준의 진영 호칭 */
 export function label(st, byNo, id) {
     const c = campById(st, id);
@@ -88,45 +86,70 @@ export function visibleLines(st, byNo, res) {
 }
 
 // ---------- 패널(HTML) ----------
-export function buildPanel(st, byNo, res = null) {
+// 중립 참관자는 계약 진영 배열에 넣지 않는다. 구버전의 인원 수로 특수 역할을 추측하지 않는다.
+export function warView(st) {
+    const contracts = st.camps;
+    const contenders = contracts.filter(c => c.competing !== false);
+    const neutral = st.war.neutralRuler === true;
+    return {
+        servants: contracts.length + Number(neutral), contracts: contracts.length,
+        eligible: contenders.length, remaining: contenders.filter(c => c.alive).length,
+        neutral, irregular: contracts.some(c => c.contractKind === 'irregular'),
+    };
+}
+
+export function buildPanel(st, byNo, res = null, accent = '') {
     const role = st.player.role;
     const P = playerCamp(st);
     const L = id => label(st, byNo, id);
-    const head = `${st.war.day}일차 ${PHASES[st.war.phase]} · 생존 ${alive(st).length}/${st.war.size} · 은닉 위반 ${st.secrecy.violation}`;
-    const rows = [];
-    if (role === 'supervisor') {
-        for (const c of st.camps) {
-            const known = c.trueNameLevel >= 3 ? ` · ${dname(byNo.get(c.servantNo))}` : '';
-            rows.push(`<div class="gw-r">${esc(className(c.cls))}${esc(known)} — ${c.alive ? '생존' : '<s>탈락</s>'}</div>`);
-        }
-        rows.push(`<div class="gw-r">경고 누적 ${st.secrecy.alert}회</div>`);
-    } else if (P) {
-        const sv = role === 'servant' ? '나' : '내 서번트';
-        const name = role === 'servant' ? st.persona?.name : dname(byNo.get(P.servantNo));
-        rows.push(`<div class="gw-r gw-me"><b>${sv}</b> ${esc(className(P.cls))}${name ? ' · ' + esc(name) : ''} · 마력 ${bar(P.mana)} ${P.mana} · 상태 ${woundName(P.wound)} · 위치 ${esc(zoneName(P.zone))}${P.hidden ? ' · 은신 중' : ''}</div>`);
+    const v = warView(st);
+    const head = `${st.war.day}일차 ${PHASES[st.war.phase]} · 잔존 ${v.remaining}/${v.eligible}진영`;
+    const report = `은닉 위반 ${st.secrecy.violation} · 경고 ${st.secrecy.alert}회`;
+    const mode = `서번트 ${v.servants}기 · 계약 ${v.contracts}조` + (v.neutral ? ' · 중립 룰러' : v.irregular ? ' · 이레귤러 포함' : '');
+    const place = P ? zoneName(P.zone) + (P.hidden ? ' · 은신 중' : '') : '감독관 보고';
+    const rows = [
+        `<div class="gw-banner" title="${esc(head)}"><div><b class="gw-day">${st.war.day}일차 · ${PHASES[st.war.phase]}</b><div class="gw-zone">${esc(place)}</div></div><span class="gw-grail"></span><div class="gw-count">잔존 진영<b>${v.remaining} / ${v.eligible}</b></div></div>`,
+        `<div class="gw-facts"><span>${esc(mode)}</span><span>${esc(report)}</span></div>`,
+    ];
+    if (P) {
         const m = P.master;
-        rows.push(`<div class="gw-r gw-me"><b>마스터</b> ${role === 'servant' && m.name ? esc(m.name) + ' · ' : ''}${m.alive ? '건재' : '사망'} · 영주 ${'●'.repeat(m.seals)}${'○'.repeat(3 - m.seals)}${role === 'servant' ? ` · 회로 ${esc(m.circuits)}` : ''}</div>`);
-        for (const c of st.camps) {
-            if (c.id === P.id) continue;
-            const s = byNo.get(c.servantNo);
-            const nm = c.trueNameLevel >= 3 && s ? `${className(c.cls)} · ${dname(s)}` : className(c.cls);
-            const tags = [`정보 ${c.trueNameLevel}/3`];
-            if (c.weaknessKnown) tags.push('약점');
-            if (c.masterKnown) tags.push('마스터');
-            rows.push(`<div class="gw-r">${esc(nm)} — ${c.alive ? '생존' : '<s>탈락</s>'} <small>${tags.join(' · ')}</small></div>`);
-        }
+        const self = role === 'servant';
+        const name = self ? st.persona?.name : dname(byNo.get(P.servantNo));
+        const wound = woundName(P.wound);
+        const status = !m.alive ? '사망' : m.wound ? '부상' : '건재';
+        const master = `<div class="gw-profile"><b>마스터${self ? '' : ' · 나'}</b><small>회로 ${esc(m.circuits)}${Number.isFinite(m.mana) ? ' · 마력 ' + m.mana : ''}</small><strong>${esc(m.name || '무명')}</strong><span class="${status === '건재' ? 'gw-ok' : 'gw-injury'}">${status}</span></div>`;
+        const servant = `<div class="gw-profile"><b>${esc(className(P.cls))}${self ? ' · 나' : ''}</b><strong>${esc(name || '무명')}</strong><span class="${P.wound ? 'gw-injury' : 'gw-ok'}">${esc(wound)}</span></div>`;
+        const mark = /^[a-z0-9_]+$/i.test(m.emblem || '') ? `<span class="gw-symbol gw-mark-${m.emblem}-${m.seals}"></span>` : '';
+        rows.push(`<div class="gw-contract"><div class="gw-crest">${mark}영주 ${m.seals}획</div><div class="gw-profiles">${self ? servant + master : master + servant}</div></div>`,
+            `<div class="gw-mana">마력<meter min="0" max="100" value="${P.mana}"></meter><b>${P.mana} / 100</b></div>`);
     }
+    const others = st.camps.filter(c => c.id !== P?.id);
+    const list = others.map(c => {
+        const tags = [`정보 ${c.trueNameLevel}/3`];
+        if (c.weaknessKnown) tags.push('약점');
+        if (c.masterKnown) tags.push('마스터');
+        return `<div class="gw-r">${esc(L(c.id))} · ${c.alive ? '생존' : '<s>탈락</s>'} <small>${tags.join(' · ')}</small></div>`;
+    });
+    const factions = `<details><summary>${P ? '다른 진영' : '참전 진영'} · ${others.length}조</summary>${list.join('')}</details>`;
     let menu = '';
     if (st.war.ended) {
         menu = `<div class="gw-end"><b>종료</b> — ${esc(st.war.ended.note ?? '')}</div>`;
     } else {
-        const enc = st.pending.encounter ? `<div class="gw-warn">⚠ ${esc(L(st.pending.encounter.by))}의 습격! 대응을 선택하세요.</div>` : '';
-        menu = enc + '<div class="gw-menu">' + st.pending.menu.map(m => `<div class="gw-c${m.disabled ? ' gw-dis' : ''}"><b>${m.id}.</b> ${esc(m.desc)}</div>`).join('') + '</div><div class="gw-hint">직접 행동은 마지막 번호 뒤에 내용을 적으세요. 번호 없는 대화는 시간이 흐르지 않습니다.</div>';
+        const enc = st.pending.encounter ? `<div class="gw-alert"><b>${esc(L(st.pending.encounter.by))}의 습격</b><span>대응을 선택하세요</span></div>` : '';
+        const actions = st.pending.menu.map(m => {
+            const [,body,note,example] = m.desc.match(/^(.*?)(?: \(([^()]*)\)| — (예\).*))?$/s);
+            const detail = (note || example || '').replace(/^(남은 영주 \d+)$/, '$1획');
+            return `<div class="gw-choice${m.disabled ? ' gw-dis' : ''}"><span class="gw-number">${m.id}</span><div><span>${esc(body)}</span>${detail ? '<small>' + esc(detail) + '</small>' : ''}</div></div>`;
+        }).join('');
+        const free = st.pending.menu.find(m => m.type === 'free');
+        menu = enc + '<div class="gw-menu">' + actions + '</div>' +
+            (free ? `<div class="gw-hint">직접 행동은 숫자 ${free.id} 뒤에 적으세요.<br>번호 없이 대화하면 시간이 흐르지 않습니다.</div>` : '');
     }
-    const log = res ? visibleLines(st, byNo, res).slice(0, 12) : [];
+    const log = res ? visibleLines(st, byNo, res) : [];
     const rolls = (res?.recs ?? []).filter(r => r.rolls && (r.rolls.total !== undefined || r.rolls.totalA !== undefined)).map(r => `${actionName(res.action?.type ?? '')}: d20=${r.rolls.a ?? '-'} 합계 ${r.rolls.total ?? r.rolls.totalA ?? '-'}${r.rolls.totalD !== undefined ? ` vs ${r.rolls.totalD}` : ''}${r.rolls.dc ? ` (난이도 ${r.rolls.dc})` : ''}`);
-    const logHtml = log.length ? `<details class="gw-log"><summary>이번 구간 판정 기록</summary>${log.map(l => `<div>${esc(l)}</div>`).join('')}${rolls.map(l => `<div class="gw-roll">${esc(l)}</div>`).join('')}</details>` : '';
-    return `${GW_OPEN}<div class="gw-panel"><div class="gw-head">⟦ ${esc(head)} ⟧</div>${rows.join('')}${logHtml}${menu}</div>${GW_CLOSE}`;
+    const logHtml = log.length || rolls.length ? `<details class="gw-log"><summary>이번 구간 판정 기록</summary>${log.map(l => `<div>${esc(l)}</div>`).join('')}${rolls.map(l => `<div class="gw-roll">${esc(l)}</div>`).join('')}</details>` : '';
+    const tint = ['gold','black'].includes(accent) ? ' gw-' + accent : '';
+    return `${GW_OPEN}<div class="gw-panel${tint}">${rows.join('')}<div class="gw-tabs">${factions}${logHtml}</div>${menu}</div>${GW_CLOSE}`;
 }
 
 // ---------- 프롬프트 ----------
