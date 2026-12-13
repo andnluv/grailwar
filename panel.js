@@ -147,7 +147,7 @@ export function buildPanel(st, byNo, res = null, accent = '') {
     }
     const log = res ? visibleLines(st, byNo, res) : [];
     const rolls = (res?.recs ?? []).filter(r => r.rolls && (r.rolls.total !== undefined || r.rolls.totalA !== undefined)).map(r => `${actionName(res.action?.type ?? '')}: d20=${r.rolls.a ?? '-'} 합계 ${r.rolls.total ?? r.rolls.totalA ?? '-'}${r.rolls.totalD !== undefined ? ` vs ${r.rolls.totalD}` : ''}${r.rolls.dc ? ` (난이도 ${r.rolls.dc})` : ''}`);
-    const logHtml = log.length || rolls.length ? `<details class="gw-log"><summary>이번 구간 판정 기록</summary>${log.map(l => `<div>${esc(l)}</div>`).join('')}${rolls.map(l => `<div class="gw-roll">${esc(l)}</div>`).join('')}</details>` : '';
+    const logHtml = log.length || rolls.length ? `<details class="gw-log"><summary><span class="gw-wide">이번 구간 </span>판정 기록</summary>${log.map(l => `<div>${esc(l)}</div>`).join('')}${rolls.map(l => `<div class="gw-roll">${esc(l)}</div>`).join('')}</details>` : '';
     const tint = ['gold','black'].includes(accent) ? ' gw-' + accent : '';
     return `${GW_OPEN}<div class="gw-panel${tint}">${rows.join('')}<div class="gw-tabs">${factions}${logHtml}</div>${menu}</div>${GW_CLOSE}`;
 }
