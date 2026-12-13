@@ -1,0 +1,11 @@
+{
+    "display_name": "성배전쟁 시뮬 — 서번트 풀",
+    "loading_order": 20,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "andnluv",
+    "version": "0.4.0",
+    "homePage": "https://github.com/andnluv/grailwar"
+}

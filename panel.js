@@ -1,0 +1,177 @@
+// 성배전쟁 시뮬 — 패널·결과 프롬프트 생성 (순수 함수, DOM 비의존)
+import { PHASES, TIER_KO, woundName, zoneName, actionName, campById, playerCamp, alive } from './engine.js';
+import { className, dname as dnameFull } from './roster.js';
+// 플레이어용 표기는 한글명만 (영문 병기는 GM 진상 프롬프트에서만 사용)
+const dname = sv => (sv?.ko ? `${sv.ko}${sv.koEst ? '*' : ''}` : dnameFull(sv));
+
+export const GW_OPEN = '<!--GW-->';
+export const GW_CLOSE = '<!--/GW-->';
+export const PANEL_RE = /<!--GW-->[\s\S]*?<!--\/GW-->/g; // 프롬프트 제거용 정규식 (regex 스크립트와 동일)
+
+const esc = s => String(s).replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+const MODE_KO = { melee: '근접 교전', magic: '마술 공격', np: '보구 해방' };
+const bar = (v, max = 100, n = 10) => { const k = Math.round(Math.max(0, Math.min(1, v / max)) * n); return '▮'.repeat(k) + '▯'.repeat(n - k); };
+
+/** 플레이어가 아는 수준의 진영 호칭 */
+export function label(st, byNo, id) {
+    const c = campById(st, id);
+    if (!c) return '?';
+    if (c.id === st.player.campId) return '플레이어 진영';
+    const s = byNo.get(c.servantNo);
+    return c.trueNameLevel >= 3 && s ? `${className(c.cls)}(${dname(s)})` : className(c.cls);
+}
+
+function visible(st, ev) {
+    const P = playerCamp(st);
+    if (ev.vis === 'public') return true;
+    if (st.player.role === 'supervisor') return (ev.expo ?? 0) >= 2 || !!ev.fell;
+    if (!P) return false;
+    if (ev.a === P.id || ev.d === P.id || ev.id === P.id) return true;
+    return ev.zone === P.zone;
+}
+
+function describeRec(st, byNo, r, mine) {
+    const L = id => label(st, byNo, id);
+    const subject = id => L(id) + ' 측이';
+    switch (r.type) {
+        case 'clash': {
+            const w = Object.entries(r.wounds ?? {}).map(([id, n]) => {
+                const c = campById(st, id.replace(':master', '')); return c ? `${L(id.replace(':master', ''))}${id.endsWith(':master') ? '의 마스터' : ''} ${id.endsWith(':master') ? '피해' : woundName(r.after?.[id] ?? c.wound)}(+${n})` : '';
+            }).filter(Boolean).join(', ');
+            const np = r.np && (r.a === st.player.campId || campById(st, r.a)?.trueNameLevel >= 2) ? ` [${r.np}]` : '';
+            const fell = (r.fell ?? []).filter(id => !(id in (r.wounds ?? {}))).map(id => `${L(id)} 소멸`).join(', ');
+            return `${L(r.a)} → ${L(r.d)}: ${MODE_KO[r.mode]}${np} — ${TIER_KO[r.tier]}` + (w ? ` / ${w}` : '') + (fell ? ` / ${fell}` : '') + (r.notes?.length ? ` (${r.notes.map(note => !campById(st, r.d)?.weaknessKnown && r.d !== st.player.campId ? note.replace(/약점 공략 \+3 .*/, '약점 공략 +3') : note).join(', ')})` : '');
+        }
+        case 'strike': {
+            const m = Object.keys(r.wounds ?? {}).some(k => k.endsWith(':master'));
+            return `${subject(r.a)} ${L(r.d)}의 마스터를 노림 — ${TIER_KO[r.tier]}` + (m ? ' / 마스터 피해' : '') + (r.notes?.length ? ` (${r.notes.map(note => !campById(st, r.d)?.weaknessKnown && r.d !== st.player.campId ? note.replace(/약점 공략 \+3 .*/, '약점 공략 +3') : note).join(', ')})` : '');
+        }
+        case 'encounter': return `${subject(r.a)} 플레이어 진영을 습격해 왔다 (대응 판정 대기)`;
+        case 'sealRescue': return `${subject(r.id)} 영주를 소모해 위기에서 이탈`;
+        case 'vanish': return `${L(r.id)}: 마스터를 잃고 현계를 유지하지 못해 소멸`;
+        case 'overseer': case 'finale': return (r.notes ?? []).join(' ');
+        case 'hide': return `은신 ${r.ok ? '성공' : '실패'}`;
+        case 'scout': return `정찰 ${r.ok ? '성공' : '실패'}` + (r.seen?.length ? ` — 관측: ${r.seen.map(L).join(', ')}` : '') + (r.rumor ? ` / 소문: ${subject(r.rumor.id)} ${zoneName(r.rumor.zone)} 부근에서 눈에 띔` : '');
+        case 'investigate': return `조사(${L(r.target)}) ${r.ok ? '성공' : '실패'}` + (r.level ? ` — 정보 단계 ${r.level}` : '') + (r.weak ? ' — 약점 파악' : '') + (r.master ? ' — 마스터 정체 파악' : '');
+        case 'negotiate': return `교섭(${L(r.target)}) ${r.ok ? '성공: 2구간 휴전' : '결렬'}`;
+        case 'flee': return `후퇴 ${r.ok ? '성공' : '실패(추격당함)'}`;
+        case 'survey': return `감시 ${r.ok ? '성공' : '실패'}`;
+        case 'mediate': return `중재(${L(r.a)}↔${L(r.b)}) ${r.ok ? '성공: 휴전' : '실패'}`;
+        default: return null;
+    }
+}
+
+function revealLines(st, byNo, rec) {
+    return (rec.reveals ?? []).map(r => {
+        const c = campById(st, r.id);
+        if (!c) return null;
+        return `정보 공개: ${className(c.cls)} 단계 ${r.level} (${r.cause})`;
+    }).filter(Boolean);
+}
+
+/** 이번 구간(이벤트)을 플레이어 시점으로 정리한 줄 배열 */
+export function visibleLines(st, byNo, res) {
+    const lines = [];
+    const seen = new Set();
+    const push = t => { if (t && !seen.has(t)) { seen.add(t); lines.push(t); } };
+    for (const r of res?.recs ?? []) { push(describeRec(st, byNo, r, true)); revealLines(st, byNo, r).forEach(push); }
+    for (const n of res?.notes ?? []) push(n);
+    for (const ev of st.events) {
+        if (ev.type === 'clash' || ev.type === 'strike') {
+            if (res?.recs?.includes(ev)) continue; // 플레이어 행동 중복 방지
+            if (visible(st, ev)) { push(describeRec(st, byNo, ev, false)); revealLines(st, byNo, ev).forEach(push); }
+            else if ((ev.expo ?? 0) >= 3) push(`${zoneName(ev.zone)} 방면에서 큰 마력 반응이 포착됨 (교전 소문)`);
+            if (ev.fell?.length && !visible(st, ev)) ev.fell.forEach(id => push(`감독관 공지: ${label(st, byNo, id)} 탈락 확인`));
+        } else if (visible(st, ev)) push(describeRec(st, byNo, ev, false));
+    }
+    return lines;
+}
+
+// ---------- 패널(HTML) ----------
+export function buildPanel(st, byNo, res = null) {
+    const role = st.player.role;
+    const P = playerCamp(st);
+    const L = id => label(st, byNo, id);
+    const head = `${st.war.day}일차 ${PHASES[st.war.phase]} · 생존 ${alive(st).length}/${st.war.size} · 은닉 위반 ${st.secrecy.violation}`;
+    const rows = [];
+    if (role === 'supervisor') {
+        for (const c of st.camps) {
+            const known = c.trueNameLevel >= 3 ? ` · ${dname(byNo.get(c.servantNo))}` : '';
+            rows.push(`<div class="gw-r">${esc(className(c.cls))}${esc(known)} — ${c.alive ? '생존' : '<s>탈락</s>'}</div>`);
+        }
+        rows.push(`<div class="gw-r">경고 누적 ${st.secrecy.alert}회</div>`);
+    } else if (P) {
+        const sv = role === 'servant' ? '나' : '내 서번트';
+        const name = role === 'servant' ? st.persona?.name : dname(byNo.get(P.servantNo));
+        rows.push(`<div class="gw-r gw-me"><b>${sv}</b> ${esc(className(P.cls))}${name ? ' · ' + esc(name) : ''} · 마력 ${bar(P.mana)} ${P.mana} · 상태 ${woundName(P.wound)} · 위치 ${esc(zoneName(P.zone))}${P.hidden ? ' · 은신 중' : ''}</div>`);
+        const m = P.master;
+        rows.push(`<div class="gw-r gw-me"><b>마스터</b> ${role === 'servant' && m.name ? esc(m.name) + ' · ' : ''}${m.alive ? '건재' : '사망'} · 영주 ${'●'.repeat(m.seals)}${'○'.repeat(3 - m.seals)}${role === 'servant' ? ` · 회로 ${esc(m.circuits)}` : ''}</div>`);
+        for (const c of st.camps) {
+            if (c.id === P.id) continue;
+            const s = byNo.get(c.servantNo);
+            const nm = c.trueNameLevel >= 3 && s ? `${className(c.cls)} · ${dname(s)}` : className(c.cls);
+            const tags = [`정보 ${c.trueNameLevel}/3`];
+            if (c.weaknessKnown) tags.push('약점');
+            if (c.masterKnown) tags.push('마스터');
+            rows.push(`<div class="gw-r">${esc(nm)} — ${c.alive ? '생존' : '<s>탈락</s>'} <small>${tags.join(' · ')}</small></div>`);
+        }
+    }
+    let menu = '';
+    if (st.war.ended) {
+        menu = `<div class="gw-end"><b>종료</b> — ${esc(st.war.ended.note ?? '')}</div>`;
+    } else {
+        const enc = st.pending.encounter ? `<div class="gw-warn">⚠ ${esc(L(st.pending.encounter.by))}의 습격! 대응을 선택하세요.</div>` : '';
+        menu = enc + '<div class="gw-menu">' + st.pending.menu.map(m => `<div class="gw-c${m.disabled ? ' gw-dis' : ''}"><b>${m.id}.</b> ${esc(m.desc)}</div>`).join('') + '</div><div class="gw-hint">직접 행동은 마지막 번호 뒤에 내용을 적으세요. 번호 없는 대화는 시간이 흐르지 않습니다.</div>';
+    }
+    const log = res ? visibleLines(st, byNo, res).slice(0, 12) : [];
+    const rolls = (res?.recs ?? []).filter(r => r.rolls && (r.rolls.total !== undefined || r.rolls.totalA !== undefined)).map(r => `${actionName(res.action?.type ?? '')}: d20=${r.rolls.a ?? '-'} 합계 ${r.rolls.total ?? r.rolls.totalA ?? '-'}${r.rolls.totalD !== undefined ? ` vs ${r.rolls.totalD}` : ''}${r.rolls.dc ? ` (난이도 ${r.rolls.dc})` : ''}`);
+    const logHtml = log.length ? `<details class="gw-log"><summary>이번 구간 판정 기록</summary>${log.map(l => `<div>${esc(l)}</div>`).join('')}${rolls.map(l => `<div class="gw-roll">${esc(l)}</div>`).join('')}</details>` : '';
+    return `${GW_OPEN}<div class="gw-panel"><div class="gw-head">⟦ ${esc(head)} ⟧</div>${rows.join('')}${logHtml}${menu}</div>${GW_CLOSE}`;
+}
+
+// ---------- 프롬프트 ----------
+export const DIRECTIVE = [
+    '[GM 지침 — 확장이 판정한 확정 결과]',
+    '- 아래 판정 결과와 상태는 확정 사실이다. 수치·승패·생사·정보 공개 단계를 바꾸거나 새로 만들지 말 것.',
+    '- 플레이어가 알지 못하는 정보(진명·보구·마스터 정체)는 로스터의 "플레이어가 현재 알고 있는 수준" 범위에서만 서술할 것.',
+    '- 서술은 6~12문장. 선택지와 상태 패널은 확장이 자동으로 붙이므로 쓰지 말 것. 플레이어의 대사·행동·내면을 대신 쓰지 말 것.',
+    '- 소멸·사망 판정이 있으면 그 장면을 서술하되 결과를 뒤집지 말 것.',
+];
+
+export function buildOpeningPrompt(st, byNo) {
+    const role = st.player.role;
+    const P = playerCamp(st);
+    const lines = [...DIRECTIVE, '', `[전쟁 개막 — ${st.war.day}일차 ${PHASES[st.war.phase]}]`, `참가 진영 ${st.war.size}. 플레이어 역할: ${role === 'master' ? '마스터' : role === 'servant' ? '서번트' : '감독관'}.`];
+    if (P) lines.push(`플레이어 진영: ${className(P.cls)} / 위치 ${zoneName(P.zone)}.`);
+    lines.push('첫 서술은 개막 장면(소환·참전 또는 부임)과 현재 도시의 분위기를 묘사한다. 아직 어떤 판정도 일어나지 않았다.');
+    return lines.join('\n');
+}
+
+export function buildResultPrompt(st, res, byNo, when) {
+    const lines = [...DIRECTIVE, ''];
+    lines.push(`[방금 끝난 구간: ${when.day}일차 ${PHASES[when.phase]} → 지금은 ${st.war.day}일차 ${PHASES[st.war.phase]}]`);
+    { const P = playerCamp(st); if (P) lines.push(`현재 위치: ${zoneName(P.zone)} / 시간대: ${PHASES[st.war.phase]}`); }
+    if (res?.action) lines.push(`플레이어 행동: ${actionName(res.action.type)} — ${res.action.desc}`);
+    if (res.direct) lines.push('플레이어가 직접 입력한 행동 ' + JSON.stringify(res.direct.text) + ' (행동 방식만 반영하고 아래 판정 결과를 따른다.)');
+    const vis = visibleLines(st, byNo, res);
+    if (vis.length) { lines.push('확정된 결과:'); vis.forEach(l => lines.push('- ' + l)); }
+    else lines.push('특이 사건 없음.');
+    if (st.pending.encounter && !st.war.ended) lines.push(`※ ${label(st, byNo, st.pending.encounter.by)} 진영의 습격으로 대응을 기다린다. 위 확정된 결과(플레이어의 행동 결과 포함)를 먼저 빠짐없이 서술하고, 습격이 시작되는 순간에서 장면을 끊어 플레이어의 응전 선택을 기다린다. 습격 이후의 교전 결과는 쓰지 말 것.`);
+    if (res?.advance?.dayEnded) {
+        const f = st.summaries[st.summaries.length - 1];
+        lines.push(`[하루 마감 — ${f.day}일차] 생존 ${f.alive}/${st.war.size}, 오늘의 탈락 ${f.fallen.length ? f.fallen.map(id => label(st, byNo, id)).join(', ') : '없음'}, 은닉 위반 ${f.violation}. 서술 끝에 하루를 3~4문장으로 맺고 밤의 정적을 묘사한다.`);
+    }
+    if (st.war.ended) lines.push(...endingLines(st, byNo));
+    return lines.join('\n');
+}
+
+export function endingLines(st, byNo) {
+    const e = st.war.ended;
+    const lines = ['[종료 판정 — 확정]', `유형: ${e.type} / ${e.note}`];
+    if (e.winner) { const w = campById(st, e.winner); const s = byNo.get(w?.servantNo); lines.push(`승자: ${className(w.cls)}${s && (w.id === st.player.campId || w.trueNameLevel >= 3) ? ' ' + dname(s) : ''} 진영${w.id === st.player.campId ? ' (플레이어)' : ''}. 성배가 소원을 이루는 장면과 그 대가를 서술한다.`); }
+    else if (e.type === 'time_up') lines.push(`생존: ${(e.survivors ?? []).map(id => className(campById(st, id).cls)).join(', ')}. 14일이 지나 성배의 기운이 가라앉았다. 미결 상태의 여운으로 끝낸다.`);
+    else if (e.type === 'annihilation') lines.push('모든 진영이 소멸했다. 성배는 주인을 얻지 못한 채 가라앉는다. 감독관의 시점 또는 도시의 새벽으로 담담히 맺는다.');
+    else lines.push('플레이어의 전쟁은 여기서 끝났다. 감독관·교회의 처우 또는 마지막 순간을 서술한다. 후일담은 짧게.');
+    lines.push('엔딩 서술 후에는 더 이상 선택지를 제시하지 않는다.');
+    return lines;
+}
